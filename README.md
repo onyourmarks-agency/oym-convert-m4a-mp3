@@ -8,7 +8,7 @@ ffmpeg is bundled, so you do **not** need Homebrew, Xcode or an admin password.
 Open Terminal (Cmd + Space, type `Terminal`, press Enter), paste this line and press Enter:
 
 ```bash
-/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/ONYOURMARKS/oym-convert-m4a-mp3/main/install.sh)"
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/onyourmarks-agency/oym-convert-m4a-mp3/main/install.sh)"
 ```
 
 It downloads about 70 MB and takes under a minute. When it says **Done**, open a **new**

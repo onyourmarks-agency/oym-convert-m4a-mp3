@@ -4,11 +4,11 @@
 # Nothing else is needed: ffmpeg is bundled. No Homebrew, no admin password.
 #
 # Run (or rerun to update):
-#   /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/ONYOURMARKS/oym-convert-m4a-mp3/main/install.sh)"
+#   /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/onyourmarks-agency/oym-convert-m4a-mp3/main/install.sh)"
 
 set -euo pipefail
 
-REPO_TARBALL="${REPO_TARBALL:-https://github.com/ONYOURMARKS/oym-convert-m4a-mp3/archive/refs/heads/main.tar.gz}"
+REPO_TARBALL="${REPO_TARBALL:-https://github.com/onyourmarks-agency/oym-convert-m4a-mp3/archive/refs/heads/main.tar.gz}"
 INSTALL_DIR="${M4A2MP3_HOME:-$HOME/.m4a2mp3}"
 PATH_LINE='export PATH="$HOME/.m4a2mp3/bin:$PATH"'
 

@@ -10,7 +10,7 @@
 set -euo pipefail
 
 VERSION="1.0.0"
-INSTALL_LINE='/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/ONYOURMARKS/oym-convert-m4a-mp3/main/install.sh)"'
+INSTALL_LINE='/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/onyourmarks-agency/oym-convert-m4a-mp3/main/install.sh)"'
 
 usage() {
   cat <<USAGE
