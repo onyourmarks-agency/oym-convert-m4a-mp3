@@ -9,8 +9,9 @@
 
 set -euo pipefail
 
-VERSION="1.0.0"
-INSTALL_LINE='/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/onyourmarks-agency/oym-convert-m4a-mp3/main/install.sh)"'
+VERSION="1.1.0"
+INSTALL_URL="https://raw.githubusercontent.com/onyourmarks-agency/oym-convert-m4a-mp3/main/install.sh"
+INSTALL_LINE="/bin/bash -c \"\$(curl -fsSL $INSTALL_URL)\""
 
 usage() {
   cat <<USAGE
@@ -22,21 +23,26 @@ Usage:
 The MP3 is written next to the original file with the same name.
 Existing MP3 files are skipped unless you pass --force.
 
-Options:
-  --voice        Speech preset: 64 kbps, mono, 22.05 kHz (smallest, for interviews/podcasts)
-  --small        Smaller music files: VBR quality 6 (~115 kbps)
-  -b <bitrate>   Fixed bitrate instead of a preset, e.g. -b 128k or -b 320k
-  -o <folder>    Write MP3 files into this folder (created if needed)
-  -f, --force    Overwrite existing MP3 files
-  -h, --help     Show this help
-  --version      Show version and which ffmpeg is used
+Quality options (pick one):
+  (none)              VBR quality 2 (~190 kbps), good for music
+  --voice             Speech preset: 64 kbps, mono, 22.05 kHz (for interviews/podcasts)
+  --small             Smaller music files: VBR quality 6 (~115 kbps)
+  -b <bitrate>        Fixed bitrate, e.g. -b 128k or -b 320k
+  --max-size <MB>     Pick the bitrate so the MP3 stays under this size, e.g. --max-size 10
+                      (per file; below 64 kbps it switches to mono 22.05 kHz automatically)
 
-Default quality: VBR quality 2 (~190 kbps), good for music.
+Other options:
+  -o <folder>         Write MP3 files into this folder (created if needed)
+  -f, --force         Overwrite existing MP3 files
+  --update            Update m4a2mp3 to the latest version
+  --version           Show version and which ffmpeg is used
+  -h, --help          Show this help
 
 Examples:
   m4a2mp3 interview.m4a
   m4a2mp3 --voice interview.m4a
-  m4a2mp3 ~/Downloads                 # every .m4a in that folder
+  m4a2mp3 --max-size 10 interview.m4a   # MP3 smaller than 10 MB
+  m4a2mp3 ~/Downloads                   # every .m4a in that folder
   m4a2mp3 -o ~/Desktop/mp3 *.m4a
 USAGE
 }
@@ -74,9 +80,34 @@ find_ffmpeg() {
 
 die() { printf 'm4a2mp3: %s\n' "$*" >&2; exit 1; }
 
+# Duration of an audio file in seconds (may be fractional), or 0 if unknown.
+duration_seconds() {
+  "$FFMPEG" -hide_banner -nostdin -i "$1" 2>&1 \
+    | awk -F'[ ,]+' '/Duration:/ { split($3, t, ":"); printf "%.2f", t[1]*3600 + t[2]*60 + t[3]; exit }'
+}
+
+# Bitrate in kbps that fits <MB> megabytes (1 MB = 1,000,000 bytes) in <seconds>.
+# Keeps 3% headroom for tags and cover art, then snaps DOWN to a bitrate MP3
+# actually supports (LAME would otherwise round up and overshoot the limit).
+# Below 64 kbps we encode at 22.05 kHz (MPEG-2 rates), otherwise 44.1 kHz (MPEG-1).
+bitrate_for_size() {
+  awk -v mb="$1" -v s="$2" 'BEGIN {
+    k = mb * 8000 * 0.97 / s;
+    if (k < 64) rates = "8 16 24 32 40 48 56";
+    else        rates = "64 80 96 112 128 160 192 224 256 320";
+    n = split(rates, r, " ");
+    best = r[1];
+    for (i = 1; i <= n; i++) if (r[i] <= k) best = r[i];
+    print best
+  }'
+}
+
+file_size() { stat -f%z "$1"; }
+
 # ---------------------------------------------------------------- arguments
 
 PRESET=(-q:a 2)
+MAX_MB=""
 OUT_DIR=""
 FORCE=0
 INPUTS=()
@@ -86,11 +117,18 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --version) SHOW_VERSION=1 ;;
+    --update)
+      echo "Updating m4a2mp3..."
+      exec /bin/bash -c "$(curl -fsSL "$INSTALL_URL")" ;;
     --voice) PRESET=(-b:a 64k -ac 1 -ar 22050) ;;
     --small) PRESET=(-q:a 6) ;;
     -b|--bitrate)
       [ $# -ge 2 ] || die "-b needs a value, e.g. -b 128k"
       PRESET=(-b:a "$2"); shift ;;
+    -s|--max-size)
+      [ $# -ge 2 ] || die "--max-size needs a value in MB, e.g. --max-size 10"
+      [[ "$2" =~ ^[0-9]+([.][0-9]+)?$ ]] || die "--max-size expects a number in MB, got: $2"
+      MAX_MB="$2"; shift ;;
     -o|--out)
       [ $# -ge 2 ] || die "-o needs a folder"
       OUT_DIR="$2"; shift ;;
@@ -144,6 +182,9 @@ fi
 
 # ---------------------------------------------------------------- convert
 
+# Encoder settings for the current file; set per file before convert_one.
+ENC=()
+
 convert_one() {
   local in="$1" out="$2" log
   log="$(mktemp -t m4a2mp3)"
@@ -152,19 +193,60 @@ convert_one() {
   # retry without the cover art mapping. Text tags are still kept.
   if "$FFMPEG" -hide_banner -nostdin -loglevel error -stats -y \
        -i "$in" -map 0:a -map '0:v?' -map_metadata 0 \
-       -codec:a libmp3lame "${PRESET[@]}" -codec:v copy -id3v2_version 3 \
+       -codec:a libmp3lame "${ENC[@]}" -codec:v copy -id3v2_version 3 \
        "$out" 2>"$log"; then
     rm -f "$log"; return 0
   fi
   if "$FFMPEG" -hide_banner -nostdin -loglevel error -stats -y \
        -i "$in" -map 0:a -map_metadata 0 \
-       -codec:a libmp3lame "${PRESET[@]}" -id3v2_version 3 \
+       -codec:a libmp3lame "${ENC[@]}" -id3v2_version 3 \
        "$out" 2>"$log"; then
     rm -f "$log"; return 0
   fi
   grep -v '^size=' "$log" | grep -v '^$' | sed 's/^/  /' >&2 || true
   rm -f "$log" "$out"
   return 1
+}
+
+# Settings for a target size: fixed bitrate, mono 22.05 kHz when it gets low.
+enc_for_kbps() {
+  local kbps="$1"
+  ENC=(-b:a "${kbps}k")
+  if [ "$kbps" -lt 64 ]; then
+    ENC+=(-ac 1 -ar 22050)
+  fi
+}
+
+# Convert with --max-size: compute the bitrate from the duration, then
+# lower it a few times if the result still comes out too big.
+convert_to_size() {
+  local in="$1" out="$2" limit_bytes secs kbps attempt size
+  limit_bytes="$(awk -v mb="$MAX_MB" 'BEGIN { printf "%d", mb * 1000000 }')"
+  secs="$(duration_seconds "$in")"
+  if [ -z "$secs" ] || [ "${secs%.*}" -le 0 ] 2>/dev/null; then
+    printf '  cannot read the duration of this file\n' >&2
+    return 1
+  fi
+  kbps="$(bitrate_for_size "$MAX_MB" "$secs")"
+
+  for attempt in 1 2 3 4; do
+    enc_for_kbps "$kbps"
+    if [ "$kbps" -lt 64 ]; then
+      printf '  target %s MB over %ss -> %s kbps, mono 22.05 kHz\n' "$MAX_MB" "${secs%.*}" "$kbps"
+    else
+      printf '  target %s MB over %ss -> %s kbps\n' "$MAX_MB" "${secs%.*}" "$kbps"
+    fi
+    convert_one "$in" "$out" || return 1
+    size="$(file_size "$out")"
+    if [ "$size" -le "$limit_bytes" ]; then
+      return 0
+    fi
+    if [ "$kbps" -le 8 ]; then break; fi
+    kbps="$(awk -v k="$kbps" 'BEGIN { k = int(k * 0.9); if (k < 8) k = 8; print k }')"
+    printf '\r\033[K  still too big (%s bytes), retrying at %s kbps\n' "$size" "$kbps"
+  done
+  printf '\r\033[K  warning: could not get under %s MB; keeping the smallest result\n' "$MAX_MB" >&2
+  return 0
 }
 
 ok=0; skipped=0; failed=0
@@ -186,7 +268,14 @@ for in in "${FILES[@]}"; do
   fi
 
   printf '%s -> %s\n' "$base" "$(basename "$out")"
-  if convert_one "$in" "$out"; then
+  if [ -n "$MAX_MB" ]; then
+    result=0; convert_to_size "$in" "$out" || result=1
+  else
+    ENC=("${PRESET[@]}")
+    result=0; convert_one "$in" "$out" || result=1
+  fi
+
+  if [ "$result" -eq 0 ]; then
     printf '\r\033[K\xe2\x9c\x93 %s (%s)\n' "$(basename "$out")" "$(du -h "$out" | cut -f1 | tr -d " ")"
     ok=$((ok+1))
   else
